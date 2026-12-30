@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import shutil
@@ -270,22 +271,65 @@ def _fmt_height(f: dict) -> int:
     return int(m.group(1)) if m else 0
 
 
-def _download_stream(client, url: str, dest: Path, on_bytes=None) -> int:
-    written = 0
-    with client.stream("GET", url) as r:
-        if r.status_code >= 400:
-            raise RuntimeError(f"stream HTTP {r.status_code}")
-        with open(dest, "wb") as fh:
-            for chunk in r.iter_bytes(262144):
-                if not chunk:
+def _download_stream(client, urls: list[str], dest: Path, on_bytes=None) -> int:
+    """Download the first URL that works (direct googlevideo first, mirror proxy second)."""
+    last = "no stream URLs"
+    for url in urls:
+        if not url:
+            continue
+        written = 0
+        try:
+            with client.stream("GET", url) as r:
+                if r.status_code >= 400:
+                    last = f"stream HTTP {r.status_code}"
                     continue
-                fh.write(chunk)
-                written += len(chunk)
-                if on_bytes:
-                    on_bytes(written)
-    if written <= 0:
-        raise RuntimeError("empty stream")
-    return written
+                with open(dest, "wb") as fh:
+                    for chunk in r.iter_bytes(262144):
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        written += len(chunk)
+                        if on_bytes:
+                            on_bytes(written)
+            if written <= 0:
+                last = "empty stream"
+                continue
+            return written
+        except Exception as exc:  # noqa: BLE001
+            last = str(exc)[:140]
+            continue
+    raise RuntimeError(last)
+
+
+_ALLORIGINS_GET = "https://api.allorigins.win/get?url="
+
+
+def _relay_json(client, url: str) -> dict:
+    """Fetch JSON via api.allorigins.win when the origin blocks this server's IP."""
+    rr = client.get(_ALLORIGINS_GET + quote(url, safe=""), timeout=60)
+    rr.raise_for_status()
+    body = rr.json()
+    data = body.get("contents") if isinstance(body, dict) else body
+    for _ in range(3):
+        if not isinstance(data, str):
+            break
+        data = json.loads(data)
+    if not isinstance(data, dict) or data.get("type") == "error":
+        raise RuntimeError(f"relay returned no data: {str(body)[:120]}")
+    return data
+
+
+def _fetch_invidious_info(client, base: str, vid: str) -> dict:
+    """Invidious video JSON: direct, then through the relay if Cloudflare blocked us."""
+    try:
+        r = client.get(f"{base}/api/v1/videos/{vid}")
+        if r.status_code == 200:
+            info = r.json()
+            if isinstance(info, dict) and info.get("type") != "error":
+                return info
+    except Exception:
+        pass
+    return _relay_json(client, f"{base}/api/v1/videos/{vid}")
 
 
 def _mux_av(video_only: Path, audio_only: Path, out_path: Path) -> None:
@@ -320,14 +364,7 @@ def _download_via_invidious(url: str, out_dir: Path, progress_cb=None) -> dict:
     with httpx.Client(headers=headers, follow_redirects=True, timeout=httpx.Timeout(45.0, connect=20.0)) as client:
         for base in _invidious_bases():
             try:
-                r = client.get(f"{base}/api/v1/videos/{vid}")
-                if r.status_code != 200:
-                    last_err = f"{base}: HTTP {r.status_code}"
-                    continue
-                info = r.json()
-                if not isinstance(info, dict) or info.get("type") == "error":
-                    last_err = f"{base}: {str(info)[:120]}"
-                    continue
+                info = _fetch_invidious_info(client, base, vid)
 
                 adaptive = info.get("adaptiveFormats") or []
                 vids = [f for f in adaptive if str(f.get("type", "")).startswith("video/")]
@@ -381,12 +418,18 @@ def _download_via_invidious(url: str, out_dir: Path, progress_cb=None) -> dict:
                 atmp = out_dir / "_inv_audio.tmp"
                 out_path = out_dir / "source.mp4"
                 try:
+                    # googlevideo CDN URLs are not IP-bound: try the direct URL first (fast),
+                    # fall back to the instance's own proxy for the same itag.
+                    def _urls(fmt: dict) -> list[str]:
+                        itag = fmt.get("itag")
+                        return [fmt.get("url"), f"{base}/latest_version?id={vid}&itag={itag}&local=true"]
+
                     if combined:
-                        _download_stream(client, f"{base}/latest_version?id={vid}&itag={combined.get('itag')}&local=true", out_path, _cb_c)
+                        _download_stream(client, _urls(combined), out_path, _cb_c)
                     else:
-                        _download_stream(client, f"{base}/latest_version?id={vid}&itag={vpick.get('itag')}&local=true", vtmp, _cb_v)
+                        _download_stream(client, _urls(vpick), vtmp, _cb_v)
                         if apick:
-                            _download_stream(client, f"{base}/latest_version?id={vid}&itag={apick.get('itag')}&local=true", atmp, _cb_a)
+                            _download_stream(client, _urls(apick), atmp, _cb_a)
                             _mux_av(vtmp, atmp, out_path)
                         else:
                             shutil.move(str(vtmp), str(out_path))
@@ -404,13 +447,23 @@ def _download_via_invidious(url: str, out_dir: Path, progress_cb=None) -> dict:
                 pick = next((c for c in caps if str(c.get("language_code", "")).lower().startswith("en")),
                             caps[0] if caps else None)
                 if pick and pick.get("label"):
+                    cap_url = f"{base}/api/v1/captions/{vid}?label={quote(str(pick['label']))}"
                     try:
-                        cr = client.get(f"{base}/api/v1/captions/{vid}?label={quote(str(pick['label']))}", timeout=30)
+                        cr = client.get(cap_url, timeout=30)
                         if cr.status_code == 200 and "WEBVTT" in cr.text[:300]:
                             sub_text = cr.text
-                            sub_kind = f"invidious:{pick.get('language_code') or 'en'}"
                     except Exception:
                         pass
+                    if not sub_text:
+                        try:
+                            body = client.get(_ALLORIGINS_GET + quote(cap_url, safe=""), timeout=45).json()
+                            txt = body.get("contents") if isinstance(body, dict) else None
+                            if isinstance(txt, str) and "WEBVTT" in txt[:300]:
+                                sub_text = txt
+                        except Exception:
+                            pass
+                    if sub_text:
+                        sub_kind = f"invidious:{pick.get('language_code') or 'en'}"
 
                 return {
                     "video_path": str(out_path),
