@@ -16,6 +16,9 @@ EXPORTS_DIR = DATA_DIR / "exports"
 MODELS_DIR = DATA_DIR / "models"
 _FONTS_ENV = os.environ.get("CLIPFORGE_FONTS_DIR", "").strip()
 FONTS_DIR = Path(_FONTS_ENV).expanduser() if _FONTS_ENV else (ROOT / "assets" / "fonts")
+# Small containers (Render free: 0.1 CPU / 512 MB) need ffmpeg capped to one thread and
+# models dropped between jobs so the encoder does not get OOM-killed.
+LOW_MEM = os.environ.get("CLIPFORGE_LOW_MEM", "").strip().lower() in ("1", "true", "yes")
 SETTINGS_PATH = DATA_DIR / "settings.json"
 YOUTUBE_DIR = DATA_DIR / "youtube"
 

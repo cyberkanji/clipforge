@@ -118,22 +118,42 @@ ENERGY_HOP = 0.25
 
 
 def compute_energy(wav_path: str | Path) -> list[float]:
-    """Per-hop normalized RMS loudness (0..1) used for energy scoring and silence cuts."""
+    """Per-hop normalized RMS loudness (0..1) used for energy scoring and silence cuts.
+
+    Reads the WAV hop by hop: loading a full hour into float32 is ~230 MB, which
+    alone can OOM a 512 MB container.
+    """
     with wave.open(str(wav_path), "rb") as w:
         sr = w.getframerate()
-        frames = w.readframes(w.getnframes())
-    pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-    hop = max(1, int(sr * ENERGY_HOP))
-    if pcm.size == 0:
+        width = w.getsampwidth()
+        channels = w.getnchannels()
+        total = w.getnframes()
+        hop = max(1, int(sr * ENERGY_HOP))
+        vals: list[float] = []
+        done = 0
+        while done < total:
+            raw = w.readframes(min(hop, total - done))
+            if not raw:
+                break
+            done += hop
+            if width == 2:
+                pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+                pcm /= 32768.0
+            elif width == 1:
+                pcm = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+            elif width == 4:
+                pcm = np.frombuffer(raw, dtype=np.int32).astype(np.float32)
+                pcm /= 2147483648.0
+            else:
+                raise RuntimeError(f"unsupported wav sample width: {width}")
+            if channels > 1:
+                pcm = pcm.reshape(-1, channels).mean(axis=1)
+            vals.append(float(np.sqrt(np.mean(pcm * pcm))) if pcm.size else 0.0)
+    if not vals:
         return []
-    n = int(math.ceil(pcm.size / hop))
-    vals = np.zeros(n, dtype=np.float32)
-    for i in range(n):
-        chunk = pcm[i * hop:(i + 1) * hop]
-        if chunk.size:
-            vals[i] = float(np.sqrt(np.mean(chunk * chunk)))
+    arr = np.asarray(vals, dtype=np.float32)
     # dBFS mapped from -55..-8 dB to 0..1
-    db = 20.0 * np.log10(np.maximum(vals, 1e-6))
+    db = 20.0 * np.log10(np.maximum(arr, 1e-6))
     norm = np.clip((db + 55.0) / 47.0, 0.0, 1.0)
     return [round(float(x), 4) for x in norm]
 

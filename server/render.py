@@ -467,12 +467,24 @@ def export_clip(project: dict, raw_spec: dict | None, progress_cb=None) -> dict:
     srt_path = export_dir / "captions.srt"
     srt_path.write_text(srt_for_plan(plan), encoding="utf-8")
 
+    # ffmpeg sees the host's core count even when the container is capped at 0.1 CPU;
+    # default thread/frame buffering at 1080x1920 blows the 512 MB free-tier limit.
+    from .config import LOW_MEM
+
+    threads = ["-threads", "1", "-filter_complex_threads", "1"] if LOW_MEM else []
+    x264_extra = (
+        ["-x264-params", "rc-lookahead=10:sync-lookahead=0:lookahead_threads=1"]
+        if LOW_MEM else []
+    )
     cmd = [
         ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error", "-nostats",
         "-progress", "pipe:1", "-i", str(src_path),
+        *threads[:2],
         _filter_complex_flag(), "filter.txt",
         "-map", "[vout]", "-map", "[aout]",
+        *threads[2:],
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        *x264_extra,
         "-pix_fmt", "yuv420p", "-r", str(plan["fps"]),
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
         "-movflags", "+faststart", "-shortest", "clip.mp4",

@@ -373,8 +373,8 @@ def _run_export_job_locked(jid: str, pid: str, spec: dict) -> None:
         project = store.load_project(pid)
         if not project:
             raise RuntimeError("project not found")
-        # Free the cached Whisper model before ffmpeg allocates its encode buffers.
-        transcribe.unload_models()
+        # Free the cached Whisper model and return its heap before ffmpeg allocates encode buffers.
+        transcribe.release_memory()
         result = render.export_clip(
             project, spec,
             progress_cb=lambda p: jobs.update_job(jid, progress=round(0.02 + 0.97 * p, 4), message=f"Rendering video… {int(p * 100)}%"),
@@ -412,6 +412,8 @@ def _run_export_job_locked(jid: str, pid: str, spec: dict) -> None:
     except Exception as exc:  # noqa: BLE001
         traceback.print_exc()
         jobs.update_job(jid, state="error", stage="error", message=str(exc), error=str(exc))
+    finally:
+        transcribe.release_memory()
 
 
 @app.post("/api/projects/{pid}/export")
@@ -558,6 +560,9 @@ def api_youtube_status():
 
 def _warmup() -> None:
     """Pre-import heavy modules in the background so first request is fast."""
+    if config.LOW_MEM:
+        # 512 MB instances cannot spare the baseline RSS; import on demand instead.
+        return
     try:
         import faster_whisper  # noqa: F401
         import cv2  # noqa: F401

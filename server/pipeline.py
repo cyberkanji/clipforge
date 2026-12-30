@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 
 from . import faces, jobs, media, rank, render, store, textutils, transcribe, youtube
-from .config import ROOT, load_settings
+from .config import LOW_MEM, ROOT, load_settings
 
 
 # Free-tier containers have 512 MB RAM and a fraction of a core; run heavy analysis/export one at a time.
@@ -66,6 +66,9 @@ def run_analysis(project_id: str, job_id: str) -> None:
                 project["status"] = "error"
                 project["error"] = str(exc)
                 store.save_project(project)
+        finally:
+            if LOW_MEM:
+                transcribe.release_memory()
 
 
 def _run_analysis(project_id: str, job_id: str) -> None:
@@ -236,7 +239,11 @@ def reanalyze(project_id: str, prompt: str, job_id: str) -> None:
 def run_youtube_analysis(project_id: str, job_id: str, url: str, invidious_meta=None,
                          invidious_source=None, invidious_captions=None) -> None:
     with HEAVY_LOCK:
-        _run_youtube_analysis(project_id, job_id, url, invidious_meta, invidious_source, invidious_captions)
+        try:
+            _run_youtube_analysis(project_id, job_id, url, invidious_meta, invidious_source, invidious_captions)
+        finally:
+            if LOW_MEM:
+                transcribe.release_memory()
 
 
 def _run_youtube_analysis(project_id: str, job_id: str, url: str, invidious_meta=None,
