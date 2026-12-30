@@ -151,7 +151,7 @@ async def analyze_upload(file: UploadFile = File(...), prompt: str = Form("")):
         shutil.rmtree(pdir, ignore_errors=True)
         raise HTTPException(400, "uploaded file is empty")
     project = pipeline.create_upload_project(pid, Path(name).stem or "video", prompt)
-    project["video_path"] = f"data/projects/{pid}/source{ext}"
+    project["video_path"] = pipeline._rel(dest)
     project["size_bytes"] = size
     store.save_project(project)
     jid = pipeline.start_analysis(pid)
@@ -186,6 +186,70 @@ def analyze_youtube(payload: dict = Body(...)):
     store.save_project(project)
     jid = pipeline.start_youtube_analysis(pid, url, invidious_meta=inv_meta,
                                           invidious_source=inv_source, invidious_captions=inv_caps)
+    return {"project_id": pid, "job_id": jid}
+
+
+@app.post("/api/analyze/youtube-relay")
+async def analyze_youtube_relay(
+    video: UploadFile = File(...),
+    audio: UploadFile | None = File(None),
+    title: str = Form("YouTube video"),
+    url: str = Form(""),
+    prompt: str = Form(""),
+    captions_vtt: str = Form(""),
+    subtitle_kind: str = Form("invidious:en"),
+):
+    """Accept media the visitor's browser pulled from a mirror (datacenter IPs are bot-checked)."""
+    pid = store.new_project_id()
+    pdir = store.project_dir(pid)
+    pdir.mkdir(parents=True, exist_ok=True)
+    vfile = pdir / "relay_video.tmp"
+    afile = pdir / "relay_audio.tmp"
+    out = pdir / "source.mp4"
+
+    async def _save(f: UploadFile, dest: Path, limit: int) -> int:
+        size = 0
+        with open(dest, "wb") as fh:
+            while True:
+                chunk = await f.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(413, f"relayed file is too large (max {limit // (1024 * 1024)} MB)")
+                fh.write(chunk)
+        return size
+
+    try:
+        vsize = await _save(video, vfile, 500 * 1024 * 1024)
+        has_audio = audio is not None and bool(getattr(audio, "filename", None))
+        asize = await _save(audio, afile, 100 * 1024 * 1024) if has_audio else 0
+        if vsize < 1024 or (has_audio and asize < 1024):
+            raise HTTPException(400, "relayed media was empty")
+        if has_audio:
+            youtube._mux_av(vfile, afile, out)
+            vfile.unlink(missing_ok=True)
+            afile.unlink(missing_ok=True)
+        else:
+            vfile.replace(out)
+    except HTTPException:
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise HTTPException(500, f"could not prepare relayed video: {exc}")
+
+    clean_title = (title or "YouTube video").strip()[:200] or "YouTube video"
+    project = pipeline.create_upload_project(pid, clean_title, prompt)
+    project["source"] = "youtube"
+    project["youtube_url"] = url
+    project["video_path"] = pipeline._rel(out)
+    project["size_bytes"] = vsize + asize
+    if captions_vtt and "WEBVTT" in captions_vtt[:300] and len(captions_vtt) <= 4_000_000:
+        project["subtitle_vtt"] = captions_vtt
+        project["subtitle_kind"] = subtitle_kind or "invidious:en"
+    store.save_project(project)
+    jid = pipeline.start_analysis(pid)
     return {"project_id": pid, "job_id": jid}
 
 

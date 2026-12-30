@@ -300,6 +300,9 @@
         // The datacenter server is bot-checked by YouTube; fetch the video metadata
         // (and captions) through an Invidious mirror from the visitor's own IP instead.
         const mirror = await fetchMirrorMeta(url);
+        // Datacenter IPs are also refused by googlevideo, so stream the media through
+        // this browser and hand the bytes to the server when possible.
+        if (mirror.invidious_meta && await relayYoutube(url, prompt, mirror)) return;
         const res = await api('/api/analyze/youtube', { method: 'POST', body: { url, prompt, ...mirror } });
         beginProgress(res.project_id, res.job_id, `Fetching ${url}`);
       } catch (err) {
@@ -361,6 +364,138 @@
       } catch (err) { /* mirror unreachable from this browser: let the server try */ }
     }
     return {};
+  }
+
+  function relaySize(f) {
+    return Number(f.clen || f.contentLength || 0) || 0;
+  }
+
+  function relayHeight(f) {
+    const m = /^(\d+)/.exec(String(f.qualityLabel || f.resolution || ''));
+    return m ? Number(m[1]) : Number(f.height || 0);
+  }
+
+  function pickRelayFormats(meta) {
+    const SOFT = 180 * 1024 * 1024;
+    const HARD = 400 * 1024 * 1024;
+    const adaptive = (meta.adaptiveFormats || []).filter((f) => f && f.type);
+    const videos = adaptive.filter((f) => String(f.type).startsWith('video/') && relayHeight(f) <= 1080 && relayHeight(f) > 0);
+    const audios = adaptive.filter((f) => String(f.type).startsWith('audio/'));
+    const aMp4 = audios.filter((a) => /mp4/.test(String(a.type)));
+    const audio = (aMp4.length ? aMp4 : audios).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0] || null;
+    const pref = (f) => (/avc1/.test(String(f.type)) ? 2 : 0) + (/mp4/.test(String(f.type)) ? 1 : 0);
+    let cands = [];
+    if (audio) {
+      for (const v of videos) {
+        cands.push({ kind: 'pair', video: v, audio, height: relayHeight(v), pref: pref(v) * 2 + pref(audio), total: relaySize(v) + relaySize(audio) });
+      }
+    }
+    const combined = (meta.formatStreams || []).filter((f) => f && String(f.type || '').startsWith('video/mp4') && relayHeight(f) <= 1080 && relayHeight(f) > 0);
+    for (const c of combined) {
+      cands.push({ kind: 'combined', video: c, audio: null, height: relayHeight(c), pref: pref(c), total: relaySize(c) });
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => b.height - a.height || b.pref - a.pref || b.total - a.total);
+    let pick = cands.find((c) => c.total > 0 && c.total <= SOFT);
+    if (!pick) {
+      const sized = cands.filter((c) => c.total > 0).sort((a, b) => a.total - b.total);
+      pick = sized[0] || cands[0];
+    }
+    if (pick.total > HARD) return null;
+    return pick;
+  }
+
+  async function fetchRelayBlob(urls, onBytes) {
+    let lastErr = null;
+    for (const u of urls) {
+      if (!u) continue;
+      try {
+        const r = await fetch(u, { credentials: 'omit', mode: 'cors' });
+        if (!r.ok) { lastErr = new Error(`HTTP ${r.status}`); continue; }
+        const chunks = [];
+        let got = 0;
+        if (!r.body || !r.body.getReader) {
+          const buf = new Uint8Array(await r.arrayBuffer());
+          if (buf.length < 100) { lastErr = new Error('empty stream'); continue; }
+          return new Blob([buf], { type: 'application/octet-stream' });
+        }
+        const reader = r.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.length) { chunks.push(value); got += value.length; if (onBytes) onBytes(got); }
+        }
+        if (got < 100) { lastErr = new Error('empty stream'); continue; }
+        return new Blob(chunks, { type: 'application/octet-stream' });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('stream failed');
+  }
+
+  function relayUpload(fd, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/analyze/youtube-relay');
+      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable && onProgress) onProgress(ev.loaded / ev.total); };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try { resolve(JSON.parse(xhr.responseText)); } catch (err) { reject(new Error('Unexpected server response')); }
+        } else {
+          let msg = xhr.responseText || `HTTP ${xhr.status}`;
+          try { const j = JSON.parse(xhr.responseText); if (j && j.detail) msg = j.detail; } catch (err) { /* keep raw */ }
+          reject(new Error(msg));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Upload to the server failed'));
+      xhr.send(fd);
+    });
+  }
+
+  async function relayYoutube(url, prompt, mirror) {
+    const meta = mirror.invidious_meta;
+    const base = mirror.invidious_source;
+    const vid = meta.videoId || youtubeVideoId(url);
+    const pick = pickRelayFormats(meta);
+    if (!vid || !pick) return false;
+    const fmtUrl = (fmt) => [
+      `${base}/latest_version?id=${encodeURIComponent(vid)}&itag=${encodeURIComponent(fmt.itag)}&local=true`,
+      /^https?:\/\//.test(String(fmt.url || '')) ? fmt.url : null,
+    ].filter(Boolean);
+    try {
+      showView('progress');
+      setProgressUi({ title: `Fetching ${meta.title || 'video'}`, message: 'Downloading via your browser…', percent: 0.01, stage: 'downloading' });
+      const total = pick.total || 1;
+      let done = 0;
+      const onBytes = (n, before) => {
+        const p = Math.min(1, (before + n) / total);
+        setProgressUi({ percent: 0.01 + 0.36 * p, message: `Downloading via your browser… ${Math.round(p * 100)}%` });
+      };
+      const vBlob = await fetchRelayBlob(fmtUrl(pick.video), (n) => onBytes(n, 0));
+      done = vBlob.size;
+      let aBlob = null;
+      if (pick.audio) {
+        aBlob = await fetchRelayBlob(fmtUrl(pick.audio), (n) => onBytes(n, done));
+      }
+      const fd = new FormData();
+      fd.append('video', vBlob, 'video.mp4');
+      if (aBlob) fd.append('audio', aBlob, 'audio.m4a');
+      fd.append('title', meta.title || 'YouTube video');
+      fd.append('url', url);
+      fd.append('prompt', prompt || '');
+      if (mirror.invidious_captions) fd.append('captions_vtt', mirror.invidious_captions);
+      fd.append('subtitle_kind', 'invidious:en');
+      setProgressUi({ percent: 0.38, message: 'Sending video to the server…' });
+      const res = await relayUpload(fd, (p) => {
+        setProgressUi({ percent: 0.38 + 0.58 * p, message: `Uploading to the server… ${Math.round(p * 100)}%` });
+      });
+      beginProgress(res.project_id, res.job_id, meta.title || url);
+      return true;
+    } catch (err) {
+      console.warn('browser relay failed, falling back to server download', err);
+      return false;
+    }
   }
 
   async function startUpload(file) {
