@@ -459,10 +459,19 @@
     const vid = meta.videoId || youtubeVideoId(url);
     const pick = pickRelayFormats(meta);
     if (!vid || !pick) return false;
+    // The mirror's /latest_version 302 lacks CORS headers, so fetch its companion hosts
+    // directly (they answer with Access-Control-Allow-Origin: *). Direct googlevideo
+    // URLs have no CORS either and are IP-bound to the datacenter.
+    const baseHost = new URL(base).host;
+    const companionHosts = [];
+    if (/^yt\./.test(baseHost)) {
+      for (let n = 1; n <= 8; n++) companionHosts.push(baseHost.replace(/^yt\./, `yt-comp${n}.`));
+    }
+    const q = (fmt) => `latest_version?id=${encodeURIComponent(vid)}&itag=${encodeURIComponent(fmt.itag)}&local=true`;
     const fmtUrl = (fmt) => [
-      `${base}/latest_version?id=${encodeURIComponent(vid)}&itag=${encodeURIComponent(fmt.itag)}&local=true`,
-      /^https?:\/\//.test(String(fmt.url || '')) ? fmt.url : null,
-    ].filter(Boolean);
+      ...companionHosts.map((h) => `https://${h}/companion/${q(fmt)}`),
+      `${base}/companion/${q(fmt)}`,
+    ];
     try {
       showView('progress');
       setProgressUi({ title: `Fetching ${meta.title || 'video'}`, message: 'Downloading via your browser…', percent: 0.01, stage: 'downloading' });
