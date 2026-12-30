@@ -4,9 +4,12 @@ from __future__ import annotations
 import base64
 import os
 import re
+import shutil
+import subprocess
+from urllib.parse import quote
 from pathlib import Path
 
-from .config import DATA_DIR
+from .config import DATA_DIR, ffmpeg_exe
 
 _YT_RE = re.compile(
     r"(?:youtube\.com/(?:watch\?|shorts/|live/|embed/)|youtu\.be/)[^\s]+", re.I
@@ -178,6 +181,11 @@ _RETRYABLE_MARKERS = (
     "http error 403",
     "http error 429",
     "too many requests",
+    "no player url available",
+    "no video formats found",
+    "requested format is not available",
+    "unable to extract",
+    "did not get any data blocks",
 )
 
 # YouTube treats datacenter IPs differently per client app. Try the plain defaults
@@ -234,6 +242,191 @@ def _clear_partials(out_dir: Path) -> None:
             p.unlink()
         except OSError:
             pass
+
+
+# Public Invidious mirrors proxy YouTube on their own egress IP, which gets
+# around datacenter bot checks. Override with CLIPFORGE_INVIDIOUS (comma-separated).
+_INVIDIOUS_DEFAULT = ("https://yt.chocolatemoo53.com",)
+
+
+def _invidious_bases() -> list[str]:
+    env = os.environ.get("CLIPFORGE_INVIDIOUS", "").strip()
+    if env:
+        return [b.strip().rstrip("/") for b in env.split(",") if b.strip()]
+    return list(_INVIDIOUS_DEFAULT)
+
+
+def _youtube_id(url: str) -> str | None:
+    m = re.search(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})", url or "")
+    return m.group(1) if m else None
+
+
+def _fmt_height(f: dict) -> int:
+    try:
+        return int(f.get("height") or 0)
+    except Exception:
+        pass
+    m = re.match(r"(\d+)", str(f.get("qualityLabel") or f.get("resolution") or ""))
+    return int(m.group(1)) if m else 0
+
+
+def _download_stream(client, url: str, dest: Path, on_bytes=None) -> int:
+    written = 0
+    with client.stream("GET", url) as r:
+        if r.status_code >= 400:
+            raise RuntimeError(f"stream HTTP {r.status_code}")
+        with open(dest, "wb") as fh:
+            for chunk in r.iter_bytes(262144):
+                if not chunk:
+                    continue
+                fh.write(chunk)
+                written += len(chunk)
+                if on_bytes:
+                    on_bytes(written)
+    if written <= 0:
+        raise RuntimeError("empty stream")
+    return written
+
+
+def _mux_av(video_only: Path, audio_only: Path, out_path: Path) -> None:
+    base = [ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error", "-i", str(video_only), "-i", str(audio_only)]
+    tail = ["-movflags", "+faststart", str(out_path)]
+    # Stream-copy first (h264 + aac is the normal case); transcode only if the codecs don't fit MP4.
+    attempts = [
+        ["-c", "copy"] + tail,
+        ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k"] + tail,
+    ]
+    last = ""
+    for args in attempts:
+        proc = subprocess.run(base + args, capture_output=True, text=True, timeout=900)
+        if proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0:
+            return
+        last = (proc.stderr or "").strip()[-300:]
+    raise RuntimeError(f"ffmpeg mux failed: {last}")
+
+
+def _download_via_invidious(url: str, out_dir: Path, progress_cb=None) -> dict:
+    """Fallback: fetch the streams through an Invidious instance when YouTube blocks this IP."""
+    import httpx
+
+    vid = _youtube_id(url)
+    if not vid:
+        raise RuntimeError("not a YouTube video URL")
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+        "Accept": "*/*",
+    }
+    last_err = "no Invidious instance configured"
+    with httpx.Client(headers=headers, follow_redirects=True, timeout=httpx.Timeout(45.0, connect=20.0)) as client:
+        for base in _invidious_bases():
+            try:
+                r = client.get(f"{base}/api/v1/videos/{vid}")
+                if r.status_code != 200:
+                    last_err = f"{base}: HTTP {r.status_code}"
+                    continue
+                info = r.json()
+                if not isinstance(info, dict) or info.get("type") == "error":
+                    last_err = f"{base}: {str(info)[:120]}"
+                    continue
+
+                adaptive = info.get("adaptiveFormats") or []
+                vids = [f for f in adaptive if str(f.get("type", "")).startswith("video/")]
+                auds = [f for f in adaptive if str(f.get("type", "")).startswith("audio/")]
+
+                def _vkey(f: dict):
+                    t = str(f.get("type", ""))
+                    return (_fmt_height(f), 1 if ("mp4" in t and "avc1" in t) else 0, int(f.get("bitrate") or 0))
+
+                def _akey(f: dict):
+                    t = str(f.get("type", ""))
+                    return (1 if "mp4" in t else 0, int(f.get("bitrate") or 0))
+
+                vids_ok = [f for f in vids if 0 < _fmt_height(f) <= 1080] or vids
+                vpick = max(vids_ok, key=_vkey) if vids_ok else None
+                apick = max(auds, key=_akey) if auds else None
+
+                combined = None
+                if not (vpick and apick):
+                    fs = [f for f in (info.get("formatStreams") or []) if str(f.get("type", "")).startswith("video/")]
+                    fs = [f for f in fs if 0 < _fmt_height(f) <= 1080] or fs
+                    combined = max(fs, key=_vkey) if fs else None
+
+                if not vpick and not combined:
+                    last_err = f"{base}: no playable video formats"
+                    continue
+
+                total_expected = 0
+                got = {"v": 0, "a": 0}
+                if combined:
+                    total_expected = int(combined.get("clen") or 0)
+
+                    def _cb_c(n, _t=total_expected):
+                        got["v"] = n
+                        if progress_cb and _t:
+                            progress_cb("fetching", min(1.0, n / _t))
+                else:
+                    total_expected = int(vpick.get("clen") or 0) + int((apick or {}).get("clen") or 0)
+
+                    def _cb_v(n, _t=total_expected):
+                        got["v"] = n
+                        if progress_cb and _t:
+                            progress_cb("fetching", min(1.0, (got["v"] + got["a"]) / _t))
+
+                    def _cb_a(n, _t=total_expected):
+                        got["a"] = n
+                        if progress_cb and _t:
+                            progress_cb("fetching", min(1.0, (got["v"] + got["a"]) / _t))
+
+                vtmp = out_dir / "_inv_video.tmp"
+                atmp = out_dir / "_inv_audio.tmp"
+                out_path = out_dir / "source.mp4"
+                try:
+                    if combined:
+                        _download_stream(client, f"{base}/latest_version?id={vid}&itag={combined.get('itag')}&local=true", out_path, _cb_c)
+                    else:
+                        _download_stream(client, f"{base}/latest_version?id={vid}&itag={vpick.get('itag')}&local=true", vtmp, _cb_v)
+                        if apick:
+                            _download_stream(client, f"{base}/latest_version?id={vid}&itag={apick.get('itag')}&local=true", atmp, _cb_a)
+                            _mux_av(vtmp, atmp, out_path)
+                        else:
+                            shutil.move(str(vtmp), str(out_path))
+                finally:
+                    for p in (vtmp, atmp):
+                        try:
+                            if p.exists():
+                                p.unlink()
+                        except OSError:
+                            pass
+
+                sub_text = None
+                sub_kind = None
+                caps = info.get("captions") or []
+                pick = next((c for c in caps if str(c.get("language_code", "")).lower().startswith("en")),
+                            caps[0] if caps else None)
+                if pick and pick.get("label"):
+                    try:
+                        cr = client.get(f"{base}/api/v1/captions/{vid}?label={quote(str(pick['label']))}", timeout=30)
+                        if cr.status_code == 200 and "WEBVTT" in cr.text[:300]:
+                            sub_text = cr.text
+                            sub_kind = f"invidious:{pick.get('language_code') or 'en'}"
+                    except Exception:
+                        pass
+
+                return {
+                    "video_path": str(out_path),
+                    "title": info.get("title") or "YouTube video",
+                    "duration": info.get("lengthSeconds") or 0,
+                    "width": 0,
+                    "height": 0,
+                    "uploader": info.get("author") or "",
+                    "subtitle_vtt": sub_text,
+                    "subtitle_kind": sub_kind,
+                    "webpage_url": url,
+                }
+            except Exception as exc:  # noqa: BLE001
+                last_err = f"{base}: {str(exc)[:160]}"
+                continue
+    raise RuntimeError(f"every fallback failed ({last_err})")
 
 
 def download_youtube(url: str, out_dir: Path, progress_cb=None) -> dict:
@@ -315,13 +508,17 @@ def download_youtube(url: str, out_dir: Path, progress_cb=None) -> dict:
             break
 
     if info is None or last_error:
-        if _is_retryable(last_error):
-            raise RuntimeError(
-                "YouTube bot-checked this server's IP on every player client. "
-                "Upload the video file directly instead, or paste YouTube cookies "
-                "(POST /api/youtube/cookies) to retry with a session."
-            )
-        raise RuntimeError(last_error or "YouTube download failed")
+        # Direct extraction failed (usually an IP-level bot check). Try an Invidious
+        # mirror before giving up; it fetches from the mirror's own address.
+        try:
+            return _download_via_invidious(url, out_dir, progress_cb=progress_cb)
+        except Exception as inv_exc:  # noqa: BLE001
+            if _is_retryable(last_error):
+                raise RuntimeError(
+                    "YouTube blocked this server's IP (bot check) and the fallback mirror failed. "
+                    "Upload the video file directly instead, or paste YouTube cookies in Settings."
+                ) from inv_exc
+            raise RuntimeError(last_error or "YouTube download failed") from inv_exc
 
     if info and info.get("_type") == "playlist":
         entries = [e for e in (info.get("entries") or []) if e]

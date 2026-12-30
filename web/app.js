@@ -142,6 +142,17 @@
     }
     state.settingsSaved = JSON.stringify(state.settings);
     fillSettingsForm();
+    refreshYtStatus();
+  }
+
+  async function refreshYtStatus() {
+    try {
+      const s = await fetch('/api/youtube/status').then((r) => r.json());
+      const el = $('#yt-cookie-status');
+      if (el) el.textContent = s.cookies
+        ? `YouTube cookies saved (yt-dlp ${s.yt_dlp}). Pasted cookies are never shown again.`
+        : `No YouTube cookies saved (yt-dlp ${s.yt_dlp}).`;
+    } catch (_) { /* ignore */ }
   }
 
   function fillSettingsForm() {
@@ -175,11 +186,26 @@
       ai_api_key: $('#set-api-key').value.trim(),
       max_clips: Number($('#set-max-clips').value) || 15,
     };
+    const cookiesText = ($('#set-yt-cookies').value || '').trim();
+    if (cookiesText) {
+      try {
+        const r = await fetch('/api/youtube/cookies', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: cookiesText });
+        if (!r.ok) {
+          const body = await r.json().catch(() => ({}));
+          throw new Error(body.detail || 'Cookies upload failed');
+        }
+        $('#set-yt-cookies').value = '';
+      } catch (err) {
+        toast(err.message, true);
+        return;
+      }
+    }
     try {
       state.settings = await api('/api/settings', { method: 'POST', body: patch });
       state.settingsSaved = JSON.stringify(state.settings);
       $('#settings-dialog').close();
       toast('Settings saved');
+      refreshYtStatus();
     } catch (err) {
       toast(err.message, true);
     }
