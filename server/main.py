@@ -456,6 +456,30 @@ def api_info():
     }
 
 
+@app.post("/api/youtube/cookies")
+async def api_youtube_cookies(request: Request):
+    """Accept a Netscape cookies.txt (exported from a logged-in YouTube session).
+
+    Lets cloud instances pass YouTube's bot check when their IP is challenged.
+    Stored in DATA_DIR/cookies.txt; aligned with CLIPFORGE_COOKIES_FILE/B64.
+    """
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    if "# Netscape" not in raw and "\t" not in raw:
+        raise HTTPException(400, "expected a Netscape cookies.txt export")
+    n = youtube.save_cookies(raw)
+    return {"ok": True, "bytes": n}
+
+
+@app.get("/api/youtube/status")
+def api_youtube_status():
+    try:
+        import yt_dlp
+        ver = getattr(getattr(yt_dlp, "version", None), "__version__", "unknown")
+    except Exception:
+        ver = "missing"
+    return {"yt_dlp": ver, "cookies": bool(youtube.cookies_file_path())}
+
+
 def _warmup() -> None:
     """Pre-import heavy modules in the background so first request is fast."""
     try:

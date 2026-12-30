@@ -1,8 +1,12 @@
 """YouTube link support via yt-dlp: video download + VTT caption parsing."""
 from __future__ import annotations
 
+import base64
+import os
 import re
 from pathlib import Path
+
+from .config import DATA_DIR
 
 _YT_RE = re.compile(
     r"(?:youtube\.com/(?:watch\?|shorts/|live/|embed/)|youtu\.be/)[^\s]+", re.I
@@ -161,55 +165,163 @@ def _pick_sub_langs(info: dict) -> tuple[str | None, bool]:
     return None, False
 
 
+# Errors that mean "this exit IP is being challenged" — worth another player client
+# or cookies. Anything else (private video, removed, bad URL) fails immediately.
+_RETRYABLE_MARKERS = (
+    "sign in to confirm",
+    "not a bot",
+    "login_required",
+    "failed to extract any player response",
+    "captcha",
+    "please sign in",
+    "cookies are no longer valid",
+    "http error 403",
+    "http error 429",
+    "too many requests",
+)
+
+# YouTube treats datacenter IPs differently per client app. Try the plain defaults
+# first, then the clients that historically sail through without a PO token.
+_CLIENT_ATTEMPTS: list[dict] = [
+    {},
+    {"player_client": ["tv", "web_safari"]},
+    {"player_client": ["android_vr", "web_embedded"]},
+    {"player_client": ["ios", "mweb"]},
+    {"player_client": ["tv_simply", "android"]},
+]
+
+
+def _is_retryable(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(m in low for m in _RETRYABLE_MARKERS)
+
+
+def cookies_file_path() -> str | None:
+    """Resolve the Netscape cookies.txt for YouTube.
+
+    Order: CLIPFORGE_COOKIES_FILE -> CLIPFORGE_COOKIES_B64 (decoded to the data
+    dir) -> an uploaded DATA_DIR/cookies.txt. On ephemeral hosts the base64 env
+    var is the one that survives restarts; the uploaded file lives until redeploy.
+    """
+    env = os.environ.get("CLIPFORGE_COOKIES_FILE", "").strip()
+    if env and os.path.exists(env):
+        return env
+    stored = DATA_DIR / "cookies.txt"
+    b64 = os.environ.get("CLIPFORGE_COOKIES_B64", "").strip()
+    if b64:
+        try:
+            raw = base64.b64decode(b64, validate=False)
+            if raw and (not stored.exists() or stored.read_bytes() != raw):
+                stored.write_bytes(raw)
+        except Exception:
+            pass
+    if stored.exists() and stored.stat().st_size > 0:
+        return str(stored)
+    return None
+
+
+def save_cookies(text: str) -> int:
+    """Persist an uploaded Netscape cookies.txt to the data dir."""
+    stored = DATA_DIR / "cookies.txt"
+    data = (text or "").replace("\r\n", "\n").encode("utf-8")
+    stored.write_bytes(data)
+    return len(data)
+
+
+def _clear_partials(out_dir: Path) -> None:
+    for p in out_dir.glob("source.*"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
 def download_youtube(url: str, out_dir: Path, progress_cb=None) -> dict:
-    """Download an mp4 (<=1080p) into out_dir and return metadata."""
+    """Download an mp4 (<=1080p) into out_dir and return metadata.
+
+    Rotates through yt-dlp player clients (and cookies, when present) because
+    YouTube bot-checks cloud IPs per client. Raises RuntimeError with a short,
+    user-facing hint if every route is challenged.
+    """
     import yt_dlp
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    state = {"stage": "fetching", "percent": 0.0}
 
-    def hook(d):
-        if d.get("status") == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            done = d.get("downloaded_bytes") or 0
-            if total:
-                state["percent"] = min(1.0, done / total)
-            if progress_cb:
-                progress_cb(state["stage"], state["percent"])
-        elif d.get("status") == "finished":
-            state["percent"] = 1.0
-            if progress_cb:
-                progress_cb(state["stage"], 1.0)
+    format_sel = (
+        "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
+        "b[height<=1080][ext=mp4]/"
+        "bv*[height<=1080]+ba/b[height<=1080]/b"
+    )
 
-    opts = {
-        "format": (
-            "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
-            "b[height<=1080][ext=mp4]/"
-            "bv*[height<=1080]+ba/b[height<=1080]/b"
-        ),
-        "merge_output_format": "mp4",
-        "outtmpl": str(out_dir / "source.%(ext)s"),
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "retries": 3,
-        "fragment_retries": 3,
-        "concurrent_fragment_downloads": 4,
-        "progress_hooks": [hook],
-        "overwrites": True,
-    }
-    import os
+    cookies = cookies_file_path()
+    cookie_rounds: list[str | None] = [None]
+    if cookies:
+        cookie_rounds.append(cookies)
 
-    cookies_browser = os.environ.get("CLIPFORGE_COOKIES_FROM_BROWSER")
-    if cookies_browser:
-        opts["cookiesfrombrowser"] = (cookies_browser,)
-    # Hosted deployments can't read a browser profile; a Netscape cookies.txt file works instead.
-    cookies_file = os.environ.get("CLIPFORGE_COOKIES_FILE")
-    if cookies_file and os.path.exists(cookies_file):
-        opts["cookiefile"] = cookies_file
+    browser = os.environ.get("CLIPFORGE_COOKIES_FROM_BROWSER")
+    last_error = "unknown error"
+    info = None
+    for cookie_file in cookie_rounds:
+        for client in _CLIENT_ATTEMPTS:
+            state = {"stage": "fetching", "percent": 0.0}
 
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+            def hook(d, _state=state):
+                if d.get("status") == "downloading":
+                    total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                    done = d.get("downloaded_bytes") or 0
+                    if total:
+                        _state["percent"] = min(1.0, done / total)
+                    if progress_cb:
+                        progress_cb(_state["stage"], _state["percent"])
+                elif d.get("status") == "finished":
+                    _state["percent"] = 1.0
+                    if progress_cb:
+                        progress_cb(_state["stage"], 1.0)
+
+            opts = {
+                "format": format_sel,
+                "merge_output_format": "mp4",
+                "outtmpl": str(out_dir / "source.%(ext)s"),
+                "noplaylist": True,
+                "quiet": True,
+                "no_warnings": True,
+                "retries": 3,
+                "fragment_retries": 3,
+                "concurrent_fragment_downloads": 4,
+                "progress_hooks": [hook],
+                "overwrites": True,
+                "socket_timeout": 30,
+            }
+            if client:
+                opts["extractor_args"] = {"youtube": {"player_client": client["player_client"]}}
+            if cookie_file:
+                opts["cookiefile"] = cookie_file
+            elif browser:
+                opts["cookiesfrombrowser"] = (browser,)
+
+            _clear_partials(out_dir)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                last_error = ""
+                break
+            except Exception as exc:  # noqa: BLE001 - yt-dlp raises DownloadError
+                last_error = str(exc)
+                if not _is_retryable(last_error):
+                    break
+        if info is not None and last_error == "":
+            break
+        if last_error and not _is_retryable(last_error):
+            break
+
+    if info is None or last_error:
+        if _is_retryable(last_error):
+            raise RuntimeError(
+                "YouTube bot-checked this server's IP on every player client. "
+                "Upload the video file directly instead, or paste YouTube cookies "
+                "(POST /api/youtube/cookies) to retry with a session."
+            )
+        raise RuntimeError(last_error or "YouTube download failed")
 
     if info and info.get("_type") == "playlist":
         entries = [e for e in (info.get("entries") or []) if e]
