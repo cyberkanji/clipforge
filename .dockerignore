@@ -1,0 +1,13 @@
+.venv
+bin
+data
+assets
+run.bat
+deploy_hf.py
+deploy_hf.bat
+README.md
+.git
+.gitignore
+__pycache__
+*.pyc
+*.log

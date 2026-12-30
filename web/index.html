@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0d0e0c" />
+  <title>ClipForge — Free AI Clipper (No Login, No Watermark)</title>
+  <meta name="description" content="Turn long videos into viral shorts. Paste a YouTube link or drop any local video — ClipForge finds the strongest moments, reframes to 9:16 and burns word-by-word captions. Free, local, no account." />
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-in">
+      <a class="brand" href="#/">
+        <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="7" width="28" height="18" rx="5" fill="none" stroke="currentColor" stroke-width="2.4"/><rect x="12" y="7" width="8" height="18" fill="#FF5A1F"/><path d="M12 3v26M20 3v26" stroke="#FF5A1F" stroke-width="2.4" stroke-linecap="round"/></svg>
+        <span>ClipForge</span>
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="#/">Clip a video</a>
+        <a href="#how" data-home-link>How it works</a>
+        <a href="#features" data-home-link>Features</a>
+      </nav>
+      <div class="top-actions">
+        <span class="pill-free">100% free · local</span>
+        <button class="btn-ghost btn-sm" id="btn-settings" type="button">Settings</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- ================= HOME ================= -->
+    <section id="view-home" class="view">
+      <div class="hero">
+        <div class="hero-l">
+          <p class="eyebrow"><span class="dot"></span> Free AI clipper · YouTube link or local video · No watermark</p>
+          <h1>Turn long videos into <span class="accent">viral shorts</span></h1>
+          <p class="hero-sub">Paste a YouTube link or drop any local video. ClipForge finds your strongest moments, reframes to 9:16 with active-speaker or Gaming facecam tracking, and burns word-by-word captions — free, no watermark, no account, nothing uploaded.</p>
+
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="file-input" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv" class="sr-only" />
+            <button type="button" class="btn-splice btn-lg" id="btn-choose">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6"/><path d="M4 20h16"/></svg>
+              Choose a video
+            </button>
+            <p class="drop-hint" id="drop-hint">or drop MP4, MOV, WebM, MKV · any length</p>
+            <div class="or-divider"><span></span><em>or</em><span></span></div>
+            <form id="yt-form" class="yt-form" autocomplete="off">
+              <div class="yt-row">
+                <input type="url" id="yt-url" placeholder="Paste a YouTube link" aria-label="YouTube link" />
+                <button type="submit" class="btn-accent">Find clips</button>
+              </div>
+            </form>
+            <div class="prompt-row">
+              <input type="text" id="hero-prompt" placeholder="Optional: tell the AI what to look for — “pricing advice”, “funny moments”, “the hiring story”" aria-label="What to look for" />
+            </div>
+            <p class="fineprint">Up to 15 ranked clips per video · No account · No watermark · Unlimited exports</p>
+          </div>
+
+          <ul class="checks">
+            <li><b>✓</b> Unlimited free videos</li>
+            <li><b>✓</b> No watermark</li>
+            <li><b>✓</b> No login</li>
+          </ul>
+        </div>
+
+        <div class="hero-r">
+          <div class="hero-mock" aria-hidden="true">
+            <div class="mock-card c1"><div class="mock-top"><span class="mock-score">77</span><span class="mock-dur">0:53</span></div><div class="mock-cap"><i>we</i><i class="hl">lost</i><i>control</i></div><div class="mock-grain"></div></div>
+            <div class="mock-card c2"><div class="mock-top"><span class="mock-score">86</span><span class="mock-dur">1:05</span></div><div class="mock-cap"><i>who</i><i class="hl">controls</i><i>it?</i></div><div class="mock-grain"></div></div>
+            <div class="mock-card c3"><div class="mock-top"><span class="mock-score">73</span><span class="mock-dur">0:38</span></div><div class="mock-cap"><i>accounts</i><i class="hl">switched</i><i>off</i></div><div class="mock-grain"></div></div>
+            <div class="mock-tl"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="mock-file"><span class="mock-rec"></span><span>your-long-video.mp4</span><span class="mono">13:11</span></div>
+          </div>
+          <p class="mock-caption">Exports 1080p MP4 for Shorts, Reels &amp; TikTok · .srt &amp; XML included</p>
+        </div>
+      </div>
+
+      <div class="statband">
+        <dl>
+          <div><dt>up to 15</dt><dd>ranked clips per long video</dd></div>
+          <div><dt>0 bytes</dt><dd>uploaded — everything runs on your machine</dd></div>
+          <div><dt>1080p</dt><dd>unlimited exports, no watermark</dd></div>
+          <div><dt>∞ / free</dt><dd>no login, no credit card, no limits</dd></div>
+        </dl>
+      </div>
+
+      <section id="recent-section" class="section hidden">
+        <div class="wrap">
+          <h2>Recent videos</h2>
+          <div class="recent-grid" id="recent-grid"></div>
+        </div>
+      </section>
+
+      <section id="how" class="section">
+        <div class="wrap">
+          <h2>How ClipForge works</h2>
+          <p class="section-sub">Three steps. Everything happens on your own computer, which is why it's free with no login.</p>
+          <ol class="steps">
+            <li><span class="step-num">01</span><h3>Paste a YouTube link or drop a video</h3><p>Local MP4, MOV, WebM or MKV files open instantly. Optionally tell the AI what to look for: “pricing advice”, “funny moments”, “the hiring story”.</p></li>
+            <li><span class="step-num">02</span><h3>AI finds the moments</h3><p>Every word is transcribed with exact timing and audio energy is measured. The editor reads the whole conversation and picks self-contained moments with a hook, energy and a payoff — scored, titled and cut on sentence boundaries.</p></li>
+            <li><span class="step-num">03</span><h3>Polish and export</h3><p>Auto-reframed to vertical, captioned word by word. Trim to any word, edit captions, pick a style, then export a 1080p MP4 rendered right on your machine. No watermark.</p></li>
+          </ol>
+        </div>
+      </section>
+
+      <section id="brief" class="section alt">
+        <div class="wrap brief-grid">
+          <div>
+            <p class="kicker">The editing brief</p>
+            <h2>What makes a moment worth clipping</h2>
+            <p class="section-sub">The editor follows the same brief a good human short-form editor does. A clip that keeps a stranger watching has a hook, a payoff and nothing in between that needs the rest of the episode.</p>
+          </div>
+          <ul class="brief-list">
+            <li><b>Hook in the first line</b><span>Opens on something a stranger stops for: a bold claim, a number, a question, tension. Never “so yeah, like I said”.</span></li>
+            <li><b>A payoff at the end</b><span>Ends on the punchline, the reveal or the conclusion — not on a setup that resolves after the cut.</span></li>
+            <li><b>Stands on its own</b><span>A viewer who never saw the full episode understands it. If an answer needs its question, the question is included.</span></li>
+            <li><b>Energy and specifics</b><span>Stories with a turn, contrarian takes, concrete numbers and practical tips beat general talk.</span></li>
+            <li><b>Nothing that wastes the scroll</b><span>Intros, outros, sponsor reads, housekeeping and “don't forget to subscribe” are skipped.</span></li>
+            <li><b>Clean edges</b><span>Cuts land on word boundaries with a breath of padding, so no clip starts or ends mid-syllable.</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="features" class="section">
+        <div class="wrap">
+          <h2>An AI clipping tool that respects your time</h2>
+          <div class="feat-grid">
+            <div class="feat"><h3>AI highlight &amp; energy detection</h3><p>Ranked clips with a 0–100 score, a post title and the reason each moment works — plus full-transcript search to create any clip manually.</p></div>
+            <div class="feat"><h3>Active-speaker, split screen &amp; Gaming reframe</h3><p>Tracks whoever is speaking in 9:16, stacks two speakers on wide two-shots, detects corner webcams for Gaming (facecam + gameplay) or Screen + Cam, and lets you adjust shots by dragging.</p></div>
+            <div class="feat"><h3>Tight pacing &amp; 3s hook teaser</h3><p>One click removes dead-air silences, jump-cuts filler words from the video and audio, adds smart punch-in zoom, or opens with a 3-second climax hook.</p></div>
+            <div class="feat"><h3>Word-by-word captions &amp; 18+ languages</h3><p>Six styles — Bold, Box, Glow, Karaoke, Clean, Pop, or Off — in major spoken languages including Spanish, Arabic (RTL), French, German &amp; Thai, with your own accent colour and font size.</p></div>
+            <div class="feat"><h3>Premiere / DaVinci XML &amp; loud audio</h3><p>Automatically levels quiet podcast audio to short-form loudness (-14 LUFS), and exports an XML timeline you can import straight into Premiere Pro or DaVinci Resolve.</p></div>
+            <div class="feat"><h3>Private by design</h3><p>The video never leaves your device. Transcription, face tracking, ranking and rendering all run locally. No account, no quotas, no watermarks.</p></div>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ================= PROGRESS ================= -->
+    <section id="view-progress" class="view hidden">
+      <div class="progress-wrap">
+        <div class="progress-card">
+          <div class="spinner" id="progress-spinner"></div>
+          <h2 id="progress-title">Working on your video…</h2>
+          <p id="progress-msg" class="progress-msg">Starting…</p>
+          <div class="bar big"><i id="progress-bar"></i></div>
+          <div class="progress-pct mono" id="progress-pct">0%</div>
+          <ol class="stage-list" id="stage-list">
+            <li data-stage="downloading">Downloading video</li>
+            <li data-stage="probing">Reading video</li>
+            <li data-stage="audio">Extracting audio</li>
+            <li data-stage="transcribe">Transcribing speech locally</li>
+            <li data-stage="faces">Tracking faces for auto-reframe</li>
+            <li data-stage="ranking">AI editor picks the best moments</li>
+            <li data-stage="finishing">Preparing previews</li>
+          </ol>
+          <div class="progress-error hidden" id="progress-error">
+            <p id="progress-error-msg"></p>
+            <button class="btn-ghost" id="btn-progress-back" type="button">← Back</button>
+          </div>
+          <button class="link-btn hidden" id="btn-progress-cancel" type="button">Cancel and go back</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= RESULTS ================= -->
+    <section id="view-results" class="view hidden">
+      <div class="wrap results-wrap">
+        <div class="results-head">
+          <div>
+            <button class="link-btn" id="btn-results-home" type="button">← All videos</button>
+            <h2 id="results-title">Clips</h2>
+            <p class="results-meta" id="results-meta"></p>
+          </div>
+          <div class="rerank-box">
+            <label class="lbl">Re-rank with a brief</label>
+            <div class="yt-row">
+              <input type="text" id="rerank-prompt" placeholder="e.g. pricing advice, funniest story…" />
+              <button class="btn-accent" id="btn-rerank" type="button">Re-rank</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="search-box">
+          <input type="search" id="transcript-search" placeholder="Search the full transcript to make a clip manually…" />
+          <div id="search-results" class="search-results hidden"></div>
+        </div>
+
+        <div id="clips-grid" class="clips-grid"></div>
+
+        <div class="results-foot">
+          <a class="btn-ghost" id="btn-clip-list" href="#" download>Download clip list (.txt)</a>
+          <button class="btn-ghost" id="btn-new-video" type="button">Clip another video</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= EDITOR ================= -->
+    <section id="view-editor" class="view hidden">
+      <div class="editor-top">
+        <button class="btn-ghost btn-sm" id="ed-back" type="button">← Clips</button>
+        <div class="ed-title-wrap">
+          <input id="ed-title" class="ed-title" placeholder="Clip title" />
+          <div class="ed-sub" id="ed-sub"></div>
+        </div>
+        <button class="btn-splice btn-sm" id="ed-quick-export" type="button">Export MP4</button>
+      </div>
+      <div class="editor-grid">
+        <div class="ed-left">
+          <div class="preview-shell" id="preview-shell">
+            <canvas id="preview-canvas"></canvas>
+            <button id="play-overlay" class="play-overlay" aria-label="Play" type="button">
+              <svg viewBox="0 0 24 24" width="34" height="34"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>
+            </button>
+            <div class="preview-badge" id="preview-badge">Preview</div>
+          </div>
+          <div class="transport">
+            <button id="btn-play" class="round-btn" type="button" aria-label="Play/Pause">▶</button>
+            <span id="time-label" class="mono">0:00 / 0:00</span>
+            <input id="seek" type="range" min="0" max="30" step="0.01" value="0" aria-label="Seek" />
+            <span id="seek-dur" class="mono">0:00</span>
+          </div>
+          <p class="ed-hint">Preview shows the exact cuts, reframe and word-by-word captions the export renders. Drag the preview sideways to nudge the crop.</p>
+        </div>
+        <div class="ed-right">
+          <div class="tabs" id="ed-tabs">
+            <button data-tab="trim" class="tab active" type="button">Trim &amp; cuts</button>
+            <button data-tab="captions" class="tab" type="button">Captions</button>
+            <button data-tab="reframe" class="tab" type="button">Reframe</button>
+            <button data-tab="export" class="tab" type="button">Export</button>
+          </div>
+
+          <div class="tab-panel" id="tab-trim">
+            <div class="field-row">
+              <div class="stat"><span class="k">Start</span><span id="trim-start" class="v mono"></span></div>
+              <div class="stat"><span class="k">End</span><span id="trim-end" class="v mono"></span></div>
+              <div class="stat"><span class="k">Length</span><span id="trim-len" class="v mono"></span></div>
+            </div>
+            <label class="lbl">Click a word, then set the cut on a word boundary</label>
+            <div class="word-strip" id="word-strip"></div>
+            <div class="btn-row">
+              <button class="btn-ghost btn-sm" id="btn-start-here" type="button">Start at word</button>
+              <button class="btn-ghost btn-sm" id="btn-end-here" type="button">End at word</button>
+              <button class="btn-ghost btn-sm" id="btn-reset-cut" type="button">Reset to AI cut</button>
+            </div>
+            <div class="toggle-list">
+              <label class="toggle"><input type="checkbox" id="opt-silences" /><span>Remove dead-air silences <em id="silence-info"></em></span></label>
+              <div class="sub-row"><label for="opt-silence-ms">Silence threshold</label><select id="opt-silence-ms"><option value="350">0.35s</option><option value="400">0.4s</option><option value="550">0.55s</option><option value="800">0.8s</option><option value="1200">1.2s</option></select></div>
+              <label class="toggle"><input type="checkbox" id="opt-fillers" /><span>Jump-cut filler words <em>(um, uh, hmm…)</em></span></label>
+              <label class="toggle"><input type="checkbox" id="opt-teaser" /><span>3-second hook teaser <em>opens with the climax</em></span></label>
+              <label class="toggle"><input type="checkbox" id="opt-punch" /><span>Smart punch-in zoom <em>subtle alternating zoom</em></span></label>
+              <label class="toggle"><input type="checkbox" id="opt-loud" /><span>Loudness level to -14 LUFS <em>short-form loud</em></span></label>
+            </div>
+            <div class="note" id="trim-info"></div>
+          </div>
+
+          <div class="tab-panel hidden" id="tab-captions">
+            <label class="lbl">Caption style</label>
+            <div class="style-grid" id="style-grid"></div>
+            <div class="two-col">
+              <div>
+                <label class="lbl">Accent colour</label>
+                <div class="swatches" id="accent-swatches"></div>
+                <input type="color" id="accent-custom" value="#FF5A1F" title="Custom accent colour" />
+              </div>
+              <div>
+                <label class="lbl">Font size <span id="font-size-val" class="mono">100%</span></label>
+                <input type="range" id="opt-font-scale" min="0.7" max="1.45" step="0.05" value="1" />
+              </div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="opt-upper" /><span>Uppercase captions</span></label>
+            <label class="lbl">Fix caption text <em class="sub">(keep the same word count to lock timing)</em></label>
+            <div class="caption-editor" id="caption-editor"></div>
+            <div class="btn-row"><button class="btn-ghost btn-sm" id="btn-caption-srt" type="button">Download .srt</button></div>
+          </div>
+
+          <div class="tab-panel hidden" id="tab-reframe">
+            <label class="lbl">Aspect ratio</label>
+            <div class="segmented" id="aspect-btns">
+              <button data-aspect="9:16" type="button">9:16 <em>Shorts</em></button>
+              <button data-aspect="1:1" type="button">1:1 <em>Feed</em></button>
+              <button data-aspect="16:9" type="button">16:9 <em>Landscape</em></button>
+            </div>
+            <label class="lbl">Framing</label>
+            <div class="mode-grid" id="mode-grid">
+              <button data-mode="auto" type="button">Auto<em>Active speaker</em></button>
+              <button data-mode="split" type="button">Split screen<em>2 speakers stacked</em></button>
+              <button data-mode="gaming" type="button">Gaming<em>Facecam + gameplay</em></button>
+              <button data-mode="screen" type="button">Screen + Cam<em>Screen top, cam bottom</em></button>
+              <button data-mode="center" type="button">Center crop<em>No tracking</em></button>
+              <button data-mode="fit" type="button">Fit + blur<em>Whole frame visible</em></button>
+            </div>
+            <div id="webcam-note" class="note hidden"></div>
+            <label class="lbl">Nudge crop <button id="btn-reset-offset" class="link-btn" type="button">reset</button></label>
+            <input type="range" id="opt-crop-offset" min="-0.45" max="0.45" step="0.01" value="0" />
+            <div class="note" id="reframe-info"></div>
+          </div>
+
+          <div class="tab-panel hidden" id="tab-export">
+            <div class="export-summary" id="export-summary"></div>
+            <button class="btn-splice btn-big" id="btn-export" type="button">Export MP4</button>
+            <div class="export-progress hidden" id="export-progress">
+              <div class="bar"><i id="export-bar"></i></div>
+              <span id="export-msg" class="mono"></span>
+            </div>
+            <div id="export-result" class="export-result hidden"></div>
+            <div class="btn-row" id="quick-downloads">
+              <button class="btn-ghost btn-sm" id="btn-dl-srt" type="button">.srt captions</button>
+              <button class="btn-ghost btn-sm" id="btn-dl-xml" type="button">XML timeline</button>
+              <button class="btn-ghost btn-sm" id="btn-dl-caption" type="button">Post caption</button>
+            </div>
+            <div class="note" id="export-note"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-in">
+      <div>
+        <p class="brand-f"><svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="7" width="28" height="18" rx="5" fill="none" stroke="currentColor" stroke-width="2.4"/><rect x="12" y="7" width="8" height="18" fill="#FF5A1F"/><path d="M12 3v26M20 3v26" stroke="#FF5A1F" stroke-width="2.4" stroke-linecap="round"/></svg> ClipForge</p>
+        <p class="foot-note">Local, free, no-login AI clipper. Your video never leaves this machine.</p>
+      </div>
+      <p class="foot-note mono" id="foot-info"></p>
+    </div>
+  </footer>
+
+  <!-- Settings dialog -->
+  <dialog id="settings-dialog" class="modal">
+    <form method="dialog" id="settings-form" class="modal-card">
+      <div class="modal-head">
+        <h3>Settings</h3>
+        <button class="icon-btn" value="cancel" type="submit" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="lbl" for="set-model">Transcription model (local Whisper)</label>
+        <select id="set-model">
+          <option value="tiny">tiny — fastest, roughest</option>
+          <option value="base">base — quick</option>
+          <option value="small">small — balanced (default)</option>
+          <option value="medium">medium — more accurate, slower</option>
+          <option value="large-v3">large-v3 — best, needs a GPU or patience</option>
+        </select>
+        <p class="hint">Downloaded once on first use and cached in <span class="mono">data/models</span>. Auto GPU (CUDA) when available, otherwise CPU.</p>
+
+        <label class="lbl" for="set-language">Spoken language</label>
+        <select id="set-language">
+          <option value="">Auto-detect</option>
+          <option value="en">English</option><option value="es">Spanish</option><option value="pt">Portuguese</option>
+          <option value="fr">French</option><option value="de">German</option><option value="it">Italian</option>
+          <option value="nl">Dutch</option><option value="pl">Polish</option><option value="tr">Turkish</option>
+          <option value="ru">Russian</option><option value="ar">Arabic</option><option value="hi">Hindi</option>
+          <option value="id">Indonesian</option><option value="vi">Vietnamese</option><option value="th">Thai</option>
+          <option value="ja">Japanese</option><option value="ko">Korean</option><option value="zh">Chinese</option>
+        </select>
+
+        <label class="lbl" for="set-provider">AI editor for picking clips</label>
+        <select id="set-provider">
+          <option value="offline">Built-in (offline — works with zero setup)</option>
+          <option value="ollama">Ollama (local LLM on this machine)</option>
+          <option value="openai">OpenAI-compatible endpoint (optional key)</option>
+        </select>
+        <p class="hint">Built-in scoring always runs; an LLM can refine picks, titles and reasons when reachable. If it fails, the built-in editor is used.</p>
+        <div class="two-col">
+          <div><label class="lbl" for="set-base-url">Base URL</label><input type="text" id="set-base-url" placeholder="http://localhost:11434" /></div>
+          <div><label class="lbl" for="set-ai-model">Model</label><input type="text" id="set-ai-model" placeholder="llama3.2 (blank = first installed)" /></div>
+        </div>
+        <label class="lbl" for="set-api-key">API key (only for OpenAI-compatible endpoints)</label>
+        <input type="password" id="set-api-key" placeholder="sk-…" autocomplete="off" />
+
+        <label class="lbl" for="set-max-clips">Max ranked clips per video</label>
+        <input type="number" id="set-max-clips" min="1" max="15" step="1" value="15" />
+        <p class="hint" id="settings-info"></p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" value="cancel" type="submit">Cancel</button>
+        <button class="btn-splice" id="btn-save-settings" type="button">Save settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
