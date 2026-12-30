@@ -281,7 +281,11 @@ def _download_stream(client, urls: list[str], dest: Path, on_bytes=None) -> int:
         try:
             with client.stream("GET", url) as r:
                 if r.status_code >= 400:
-                    last = f"stream HTTP {r.status_code}"
+                    try:
+                        body = next(r.iter_bytes(512), b"")
+                    except Exception:
+                        body = b""
+                    last = f"stream HTTP {r.status_code} {body[:120]!r}"
                     continue
                 with open(dest, "wb") as fh:
                     for chunk in r.iter_bytes(262144):
@@ -631,7 +635,8 @@ def download_youtube(url: str, out_dir: Path, progress_cb=None,
         try:
             return _download_from_meta(url, out_dir, invidious_meta, invidious_source or "",
                                        progress_cb=progress_cb, captions_vtt=invidious_captions)
-        except Exception:  # noqa: BLE001 - fall through to the server-side routes
+        except Exception as exc:  # noqa: BLE001 - fall through to the server-side routes
+            print(f"[youtube] browser-meta download failed: {exc}", flush=True)
             _clear_partials(out_dir)
 
     format_sel = (
