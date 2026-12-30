@@ -482,16 +482,157 @@ def _download_via_invidious(url: str, out_dir: Path, progress_cb=None) -> dict:
     raise RuntimeError(f"every fallback failed ({last_err})")
 
 
-def download_youtube(url: str, out_dir: Path, progress_cb=None) -> dict:
+def _is_googlevideo(u: object) -> bool:
+    if not isinstance(u, str) or not u:
+        return False
+    m = re.match(r"https?://([^/]+)", u)
+    host = (m.group(1).split("@")[-1].split(":")[0]).lower() if m else ""
+    return host == "googlevideo.com" or host.endswith(".googlevideo.com")
+
+
+def _allowed_mirror(base: str) -> bool:
+    if not base:
+        return False
+    b = base.rstrip("/")
+    return any(b == x.rstrip("/") for x in _invidious_bases())
+
+
+def _download_from_meta(url: str, out_dir: Path, info: dict, source: str = "",
+                        progress_cb=None, captions_vtt: str | None = None) -> dict:
+    """Download from Invidious JSON the visitor's browser fetched (their IP passed the bot checks)."""
+    import httpx
+
+    vid = _youtube_id(url) or ""
+    base = source.rstrip("/") if _allowed_mirror(source) else ""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+        "Accept": "*/*",
+    }
+
+    def _vkey(f: dict):
+        t = str(f.get("type", ""))
+        return (_fmt_height(f), 1 if ("mp4" in t and "avc1" in t) else 0, int(f.get("bitrate") or 0))
+
+    def _akey(f: dict):
+        t = str(f.get("type", ""))
+        return (1 if "mp4" in t else 0, int(f.get("bitrate") or 0))
+
+    adaptive = [f for f in (info.get("adaptiveFormats") or []) if isinstance(f, dict)]
+    vids = [f for f in adaptive if str(f.get("type", "")).startswith("video/")]
+    auds = [f for f in adaptive if str(f.get("type", "")).startswith("audio/")]
+    vids_ok = [f for f in vids if 0 < _fmt_height(f) <= 1080] or vids
+    vpick = max(vids_ok, key=_vkey) if vids_ok else None
+    apick = max(auds, key=_akey) if auds else None
+    combined = None
+    if not (vpick and apick):
+        fs = [f for f in (info.get("formatStreams") or []) if isinstance(f, dict) and str(f.get("type", "")).startswith("video/")]
+        fs = [f for f in fs if 0 < _fmt_height(f) <= 1080] or fs
+        combined = max(fs, key=_vkey) if fs else None
+    if not vpick and not combined:
+        raise RuntimeError("no playable video formats in supplied metadata")
+
+    def _urls(fmt: dict) -> list[str]:
+        urls: list[str] = []
+        u = fmt.get("url")
+        if _is_googlevideo(u):
+            urls.append(u)
+        if base and fmt.get("itag") is not None and vid:
+            urls.append(f"{base}/latest_version?id={vid}&itag={fmt.get('itag')}&local=true")
+        return urls
+
+    got = {"v": 0, "a": 0}
+    if combined:
+        total_expected = int(combined.get("clen") or 0)
+
+        def _cb_c(n, _t=total_expected):
+            got["v"] = n
+            if progress_cb and _t:
+                progress_cb("fetching", min(1.0, n / _t))
+    else:
+        total_expected = int(vpick.get("clen") or 0) + int((apick or {}).get("clen") or 0)
+
+        def _cb_v(n, _t=total_expected):
+            got["v"] = n
+            if progress_cb and _t:
+                progress_cb("fetching", min(1.0, (got["v"] + got["a"]) / _t))
+
+        def _cb_a(n, _t=total_expected):
+            got["a"] = n
+            if progress_cb and _t:
+                progress_cb("fetching", min(1.0, (got["v"] + got["a"]) / _t))
+
+    vtmp = out_dir / "_inv_video.tmp"
+    atmp = out_dir / "_inv_audio.tmp"
+    out_path = out_dir / "source.mp4"
+    sub_text = None
+    sub_kind = None
+    with httpx.Client(headers=headers, follow_redirects=True, timeout=httpx.Timeout(45.0, connect=20.0)) as client:
+        try:
+            if combined:
+                _download_stream(client, _urls(combined), out_path, _cb_c)
+            else:
+                _download_stream(client, _urls(vpick), vtmp, _cb_v)
+                if apick:
+                    _download_stream(client, _urls(apick), atmp, _cb_a)
+                    _mux_av(vtmp, atmp, out_path)
+                else:
+                    shutil.move(str(vtmp), str(out_path))
+        finally:
+            for p in (vtmp, atmp):
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
+
+        caps = [c for c in (info.get("captions") or []) if isinstance(c, dict)]
+        pick = next((c for c in caps if str(c.get("language_code", "")).lower().startswith("en")),
+                    caps[0] if caps else None)
+        if isinstance(captions_vtt, str) and "WEBVTT" in captions_vtt[:300]:
+            sub_text = captions_vtt
+            sub_kind = f"invidious:{(pick or {}).get('language_code') or 'en'}"
+        if base and vid and not sub_text and pick and pick.get("label"):
+            try:
+                cr = client.get(f"{base}/api/v1/captions/{vid}?label={quote(str(pick['label']))}", timeout=30)
+                if cr.status_code == 200 and "WEBVTT" in cr.text[:300]:
+                    sub_text = cr.text
+                    sub_kind = f"invidious:{pick.get('language_code') or 'en'}"
+            except Exception:
+                pass
+
+    return {
+        "video_path": str(out_path),
+        "title": info.get("title") or "YouTube video",
+        "duration": info.get("lengthSeconds") or 0,
+        "width": 0,
+        "height": 0,
+        "uploader": info.get("author") or "",
+        "subtitle_vtt": sub_text,
+        "subtitle_kind": sub_kind,
+        "webpage_url": url,
+    }
+
+
+def download_youtube(url: str, out_dir: Path, progress_cb=None,
+                     invidious_meta: dict | None = None, invidious_source: str | None = None,
+                     invidious_captions: str | None = None) -> dict:
     """Download an mp4 (<=1080p) into out_dir and return metadata.
 
-    Rotates through yt-dlp player clients (and cookies, when present) because
-    YouTube bot-checks cloud IPs per client. Raises RuntimeError with a short,
+    Order: Invidious JSON supplied by the visitor's browser (their residential IP
+    passes bot checks) -> yt-dlp rotating player clients (and cookies, when
+    present) -> server-side Invidious mirror. Raises RuntimeError with a short,
     user-facing hint if every route is challenged.
     """
     import yt_dlp
 
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if isinstance(invidious_meta, dict):
+        try:
+            return _download_from_meta(url, out_dir, invidious_meta, invidious_source or "",
+                                       progress_cb=progress_cb, captions_vtt=invidious_captions)
+        except Exception:  # noqa: BLE001 - fall through to the server-side routes
+            _clear_partials(out_dir)
 
     format_sel = (
         "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"

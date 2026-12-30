@@ -294,11 +294,18 @@
       const url = $('#yt-url').value.trim();
       if (!url) { toast('Paste a YouTube link first', true); return; }
       const prompt = $('#hero-prompt').value.trim();
+      const btn = e.target.querySelector('button[type="submit"]');
       try {
-        const res = await api('/api/analyze/youtube', { method: 'POST', body: { url, prompt } });
+        if (btn) { btn.disabled = true; btn.dataset.label = btn.textContent; btn.textContent = 'Checking video…'; }
+        // The datacenter server is bot-checked by YouTube; fetch the video metadata
+        // (and captions) through an Invidious mirror from the visitor's own IP instead.
+        const mirror = await fetchMirrorMeta(url);
+        const res = await api('/api/analyze/youtube', { method: 'POST', body: { url, prompt, ...mirror } });
         beginProgress(res.project_id, res.job_id, `Fetching ${url}`);
       } catch (err) {
         toast(err.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; if (btn.dataset.label) btn.textContent = btn.dataset.label; }
       }
     });
     $$('[data-home-link]').forEach((a) => {
@@ -313,6 +320,47 @@
         }
       });
     });
+  }
+
+  const MIRROR_BASES = ['https://yt.chocolatemoo53.com'];
+
+  function youtubeVideoId(url) {
+    const m = String(url || '').match(/(?:v=|youtu\.be\/|shorts\/|live\/|embed\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : null;
+  }
+
+  async function fetchMirrorMeta(url) {
+    const vid = youtubeVideoId(url);
+    if (!vid) return {};
+    for (const base of MIRROR_BASES) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 9000);
+        let meta;
+        try {
+          const r = await fetch(`${base}/api/v1/videos/${vid}`, { signal: ctrl.signal });
+          if (!r.ok) continue;
+          meta = await r.json();
+        } finally {
+          clearTimeout(timer);
+        }
+        if (!meta || meta.type === 'error' || meta.videoId !== vid) continue;
+        const out = { invidious_meta: meta, invidious_source: base };
+        const caps = Array.isArray(meta.captions) ? meta.captions : [];
+        const pick = caps.find((c) => String(c.language_code || '').toLowerCase().startsWith('en')) || caps[0];
+        if (pick && pick.label) {
+          try {
+            const cr = await fetch(`${base}/api/v1/captions/${vid}?label=${encodeURIComponent(pick.label)}`);
+            if (cr.ok) {
+              const text = await cr.text();
+              if (text.includes('WEBVTT') && text.length < 4000000) out.invidious_captions = text;
+            }
+          } catch (err) { /* captions optional: server falls back to Whisper */ }
+        }
+        return out;
+      } catch (err) { /* mirror unreachable from this browser: let the server try */ }
+    }
+    return {};
   }
 
   async function startUpload(file) {

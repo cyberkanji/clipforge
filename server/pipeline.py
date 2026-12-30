@@ -233,12 +233,14 @@ def reanalyze(project_id: str, prompt: str, job_id: str) -> None:
         jobs.update_job(job_id, state="error", stage="error", progress=0.0, message=str(exc), error=str(exc))
 
 
-def run_youtube_analysis(project_id: str, job_id: str, url: str) -> None:
+def run_youtube_analysis(project_id: str, job_id: str, url: str, invidious_meta=None,
+                         invidious_source=None, invidious_captions=None) -> None:
     with HEAVY_LOCK:
-        _run_youtube_analysis(project_id, job_id, url)
+        _run_youtube_analysis(project_id, job_id, url, invidious_meta, invidious_source, invidious_captions)
 
 
-def _run_youtube_analysis(project_id: str, job_id: str, url: str) -> None:
+def _run_youtube_analysis(project_id: str, job_id: str, url: str, invidious_meta=None,
+                          invidious_source=None, invidious_captions=None) -> None:
     """Download the YouTube video, then run the normal analysis pipeline."""
     try:
         jobs.update_job(job_id, state="running", stage="downloading", progress=0.01,
@@ -251,7 +253,9 @@ def _run_youtube_analysis(project_id: str, job_id: str, url: str) -> None:
             jobs.update_job(job_id, progress=round(0.01 + 0.17 * p, 4),
                             message=f"Downloading video from YouTube… {int(p * 100)}%")
 
-        meta = youtube.download_youtube(url, store.project_dir(project_id), progress_cb=dl_progress)
+        meta = youtube.download_youtube(url, store.project_dir(project_id), progress_cb=dl_progress,
+                                        invidious_meta=invidious_meta, invidious_source=invidious_source,
+                                        invidious_captions=invidious_captions)
         project["video_path"] = _rel(meta["video_path"])
         project["name"] = meta.get("title") or "YouTube video"
         project["subtitle_vtt"] = meta.get("subtitle_vtt") or ""
@@ -272,9 +276,12 @@ def _run_youtube_analysis(project_id: str, job_id: str, url: str) -> None:
             store.save_project(project)
 
 
-def start_youtube_analysis(project_id: str, url: str) -> str:
+def start_youtube_analysis(project_id: str, url: str, invidious_meta=None,
+                           invidious_source=None, invidious_captions=None) -> str:
     jid = jobs.create_job("analysis", project_id)
-    t = threading.Thread(target=run_youtube_analysis, args=(project_id, jid, url), daemon=True)
+    t = threading.Thread(target=run_youtube_analysis,
+                         args=(project_id, jid, url, invidious_meta, invidious_source, invidious_captions),
+                         daemon=True)
     t.start()
     return jid
 

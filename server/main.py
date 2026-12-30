@@ -164,6 +164,17 @@ def analyze_youtube(payload: dict = Body(...)):
     prompt = ((payload or {}).get("prompt") or "").strip()
     if not youtube.is_youtube_url(url):
         raise HTTPException(400, "That doesn't look like a public YouTube link")
+    # Optional metadata the visitor's browser fetched from a mirror (their IP passes
+    # the bot checks that block datacenter IPs).
+    inv_meta = payload.get("invidious_meta") if isinstance(payload, dict) else None
+    if not isinstance(inv_meta, dict) or inv_meta.get("type") == "error":
+        inv_meta = None
+    inv_source = payload.get("invidious_source") if isinstance(payload, dict) else None
+    if not isinstance(inv_source, str):
+        inv_source = None
+    inv_caps = payload.get("invidious_captions") if isinstance(payload, dict) else None
+    if not isinstance(inv_caps, str) or len(inv_caps) > 4_000_000:
+        inv_caps = None
     pid = store.new_project_id()
     project = {
         "id": pid, "name": "YouTube video", "source": "youtube", "youtube_url": url,
@@ -173,7 +184,8 @@ def analyze_youtube(payload: dict = Body(...)):
         "face_track": {"samples": [], "webcam": None}, "clips": [],
     }
     store.save_project(project)
-    jid = pipeline.start_youtube_analysis(pid, url)
+    jid = pipeline.start_youtube_analysis(pid, url, invidious_meta=inv_meta,
+                                          invidious_source=inv_source, invidious_captions=inv_caps)
     return {"project_id": pid, "job_id": jid}
 
 
